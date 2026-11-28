@@ -5,15 +5,25 @@ import math
 import re
 import time
 from collections import defaultdict
-from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 
+MAPPING_FILES = ('arborenum_feature_mapping.json', 'praxis_feature_mapping.json')
 
-def parse_mapping(path, columns):
+
+def find_mapping(dataset_dir):
+    for name in MAPPING_FILES:
+        if (dataset_dir / name).exists():
+            return dataset_dir / name
+    return dataset_dir / MAPPING_FILES[0]
+
+
+def parse_mapping(path, columns, X):
     raw = json.loads(Path(path).read_text())
+    if 'binarized_features' in raw:
+        return parse_praxis_mapping(raw, columns, X)
     entry = raw['get_internal_feature_names']
     if entry.get('status') != 'success':
         raise ValueError('Internal feature names were not exported successfully')
@@ -28,6 +38,22 @@ def parse_mapping(path, columns):
             raise ValueError(f'Feature index {j} exceeds X_train columns')
         out.append((j, cut))
     continuous = set(ast.literal_eval(raw['continuous_feature_indices']))
+    return out, continuous
+
+
+def parse_praxis_mapping(raw, columns, X):
+    feats = sorted(raw['binarized_features'], key=lambda b: b['binarized_index'])
+    if [b['binarized_index'] for b in feats] != list(range(len(feats))):
+        raise ValueError('PRAXIS binarized feature indices are not 0..n-1')
+    out = []
+    for b in feats:
+        j = int(b['original_index'])
+        if j >= len(columns):
+            raise ValueError(f'Feature index {j} exceeds X_train columns')
+        if b['original_feature'] != columns[j]:
+            raise ValueError(f'PRAXIS feature {j} is {b["original_feature"]!r}, X_train has {columns[j]!r}')
+        out.append((j, float(b['threshold'])))
+    continuous = {j for j in range(X.shape[1]) if len(np.unique(X[:, j])) > 2}
     return out, continuous
 
 
@@ -81,12 +107,15 @@ def canonical_signature(tree):
             canonical_signature(tree[4]), canonical_signature(tree[5]))
 
 
-def make_grid(mapping, continuous):
-    grids = defaultdict(set)
-    for feature, cut in mapping:
-        if feature in continuous:
-            grids[feature].add(cut)
-    return {f: sorted(v) for f, v in grids.items()}
+def make_grid(X, continuous):
+    return {f: np.unique(X[:, f]) for f in continuous}
+
+
+def split_index(grid, t):
+    k = int(np.searchsorted(grid, t, side='right')) - 1
+    if not 0 <= k < len(grid) - 1:
+        raise ValueError(f'Threshold {t} sends every training row to one side; check split encoding')
+    return k
 
 
 def structure_feature_nodes(tree):
@@ -95,82 +124,126 @@ def structure_feature_nodes(tree):
     return ((tree[1],) if tree[2] else ()) + structure_feature_nodes(tree[4]) + structure_feature_nodes(tree[5])
 
 
+TOL = 1e-8
+# Certificates are nested, exact <= profile <= band, so a cheaper one passing proves the requested one.
+CASCADE = {'band': ('band',), 'profile': ('band', 'profile'), 'exact': ('band', 'profile', 'exact')}
+
+
 class CertificateEngine:
-    def __init__(self, sig, features, grids, X, y, gamma, theta):
-        self.sig, self.features, self.grids = sig, features, grids
-        self.X, self.y, self.gamma, self.theta = X, y, gamma, theta
-        self.full = np.arange(len(y), dtype=np.int32)
-        self._cache = {}
+    """Band/profile/exact certificates for boxes of one structure, shared by greedy and optimal.
+
+    Node subproblems are memoized across boxes. The rows reaching a node are fixed by the path to it
+    plus, at each variable ancestor, how many of that ancestor's (feature-sorted) rows went left, so
+    (node, those counts, bounds of the node's subtree) identifies a subproblem exactly.
+    """
+
+    def __init__(self, sig, grids, X, y, gamma):
+        self.y, self.gamma = y, gamma
+        self.cols = np.ascontiguousarray(X.T)
+        self.full = np.arange(len(y), dtype=np.int64)
+        self.nodes = []  # ('L', label) | ('N', feature, fixed, grid, slot, start, end, left, right)
+        self._slots = 0
+        self._flatten(sig, grids)
+        self._box_cache = {}
+        self._memo = defaultdict(dict)
+
+    def _flatten(self, sig, grids):
+        nid = len(self.nodes)
+        self.nodes.append(None)
+        if sig[0] == 'L':
+            self.nodes[nid] = ('L', sig[1])
+            return nid
+        _, f, fixed, left, right = sig
+        start = self._slots
+        if fixed is None:
+            self._slots += 1
+        lid = self._flatten(left, grids)
+        rid = self._flatten(right, grids)
+        grid = np.asarray(grids[f], dtype=float) if fixed is None else None
+        self.nodes[nid] = ('N', f, fixed, grid, start if fixed is None else None, start, self._slots, lid, rid)
+        return nid
+
+    def clear_memo(self):
+        """Drop node subproblems (memory); certificates of boxes already seen stay cached."""
+        self._memo.clear()
 
     def certificate(self, bounds, method):
         key = (method, tuple(bounds))
-        if key in self._cache:
-            return self._cache[key]
-        ranges = iter(bounds)
-        def assign(node):
-            if node[0] == 'L':
-                return ('L', node[1])
-            f, fixed = node[1], node[2]
-            lo, hi = next(ranges) if fixed is None else (None, None)
-            return ('N', f, fixed, lo, hi, assign(node[3]), assign(node[4]))
-        annotated = assign(self.sig)
-
-        def reachable_error(node, ids):
-            if not len(ids):
-                return np.zeros(0, dtype=np.int8)
-            if node[0] == 'L':
-                return (self.y[ids] != node[1]).astype(np.int8)
-            _, f, fixed, lo, hi, left, right = node
-            a, b = (self.grids[f][lo], self.grids[f][hi]) if fixed is None else (fixed, fixed)
-            values = self.X[ids, f]
-            only_left = values <= a
-            only_right = values > b
-            both = ~(only_left | only_right)
-            ans = np.zeros(len(ids), dtype=np.int8)
-            ans[only_left] = reachable_error(left, ids[only_left])
-            ans[only_right] = reachable_error(right, ids[only_right])
-            if both.any():
-                ans[both] = np.maximum(reachable_error(left, ids[both]), reachable_error(right, ids[both]))
-            return ans
-
-        @lru_cache(maxsize=None)
-        def recurse(node_path, ids_bytes):
-            node = annotated
-            for step in node_path:
-                node = node[5 + step]
-            ids = np.frombuffer(ids_bytes, dtype=np.int32)
-            if node[0] == 'L':
-                return math.inf if not len(ids) else float(self.gamma + np.count_nonzero(self.y[ids] != node[1]))
-            _, f, fixed, lo, hi, left, right = node
-            values = self.X[ids, f]
-            if fixed is not None:
-                mask = values <= fixed
-                return recurse(node_path + (0,), ids[mask].tobytes()) + recurse(node_path + (1,), ids[~mask].tobytes())
-            a, b = self.grids[f][lo], self.grids[f][hi]
-            if method == 'exact':
-                worst = -math.inf
-                for c in self.grids[f][lo:hi+1]:
-                    mask = values <= c
-                    cost = recurse(node_path + (0,), ids[mask].tobytes()) + recurse(node_path + (1,), ids[~mask].tobytes())
-                    worst = max(worst, cost)
-                return worst
-            lmask, rmask = values <= a, values > b
-            uids = ids[~(lmask | rmask)]
-            base = recurse(node_path + (0,), ids[lmask].tobytes()) + recurse(node_path + (1,), ids[rmask].tobytes())
-            if method == 'band':
-                return base + len(uids)
-            if not len(uids):
-                return base
-            # Profile: exact maximization over local threshold, downstream worst-case per band point.
-            lerr = reachable_error(left, uids)
-            rerr = reachable_error(right, uids)
-            uvals = self.X[uids, f]
-            worst = max(float(lerr[uvals <= c].sum() + rerr[uvals > c].sum())
-                        for c in self.grids[f][lo:hi+1])
-            return base + worst
-        score = recurse((), self.full.tobytes())
-        self._cache[key] = score
+        score = self._box_cache.get(key)
+        if score is None:
+            score = self._solve(self._memo[method], method, 0, (), self.full, key[1])
+            self._box_cache[key] = score
         return score
+
+    def passes(self, bounds, method, theta):
+        """Whether the box is certified under `method`, trying cheaper certificates first."""
+        return any(self.certificate(bounds, m) <= theta + TOL for m in CASCADE[method])
+
+    def _child(self, memo, method, nid, ctx, rows, bounds):
+        node = self.nodes[nid]
+        key = (nid, ctx, bounds[node[5]:node[6]]) if node[0] == 'N' else (nid, ctx)
+        v = memo.get(key)
+        if v is None:
+            v = self._solve(memo, method, nid, ctx, rows(), bounds)
+            memo[key] = v
+        return v
+
+    def _solve(self, memo, method, nid, ctx, ids, bounds):
+        node = self.nodes[nid]
+        if node[0] == 'L':
+            return math.inf if not len(ids) else float(self.gamma + np.count_nonzero(self.y[ids] != node[1]))
+        _, f, fixed, grid, slot, _, _, lid, rid = node
+        values = self.cols[f][ids]
+        if fixed is not None:
+            mask = values <= fixed
+            return (self._child(memo, method, lid, ctx, lambda: ids[mask], bounds)
+                    + self._child(memo, method, rid, ctx, lambda: ids[~mask], bounds))
+        order = np.argsort(values, kind='stable')
+        sv, sids = values[order], ids[order]
+        lo, hi = bounds[slot]
+        # Interval [a, b) = [U[lo], U[hi+1]): its distinct splits are x <= c for training values
+        # c = U[lo..hi]; cuts[i] = how many rows that split sends left.
+        cuts = np.searchsorted(sv, grid[lo:hi + 1], side='right')
+        if method == 'exact':
+            return max(self._child(memo, method, lid, ctx + (k,), lambda k=k: sids[:k], bounds)
+                       + self._child(memo, method, rid, ctx + (k,), lambda k=k: sids[k:], bounds)
+                       for k in np.unique(cuts).tolist())
+        # sids[:kl] have x <= a (always left), sids[kh:] have x >= b (always right).
+        kl = int(cuts[0])
+        kh = int(np.searchsorted(sv, grid[hi + 1], side='left'))
+        base = (self._child(memo, method, lid, ctx + (kl,), lambda: sids[:kl], bounds)
+                + self._child(memo, method, rid, ctx + (kh,), lambda: sids[kh:], bounds))
+        if method == 'band' or kl == kh:
+            return base + (kh - kl)
+        # Profile: exact maximization over local threshold, downstream worst-case per band point.
+        uids = sids[kl:kh]
+        lcum = np.concatenate(([0], np.cumsum(self._reach(lid, uids, bounds))))
+        rcum = np.concatenate(([0], np.cumsum(self._reach(rid, uids, bounds))))
+        split = cuts - kl  # band rows sent left by each local threshold
+        return base + float(np.max(lcum[split] + rcum[-1] - rcum[split]))
+
+    def _reach(self, nid, ids, bounds):
+        """Per row: 1 if some tree in the box can misclassify it below this node, else 0."""
+        if not len(ids):
+            return np.zeros(0, dtype=np.int64)
+        node = self.nodes[nid]
+        if node[0] == 'L':
+            return (self.y[ids] != node[1]).astype(np.int64)
+        _, f, fixed, grid, slot, _, _, lid, rid = node
+        values = self.cols[f][ids]
+        if fixed is None:  # t in [a, b)
+            lo, hi = bounds[slot]
+            only_left, only_right = values <= grid[lo], values >= grid[hi + 1]
+        else:
+            only_left = values <= fixed
+            only_right = ~only_left
+        both = ~(only_left | only_right)
+        ans = np.zeros(len(ids), dtype=np.int64)
+        ans[only_left] = self._reach(lid, ids[only_left], bounds)
+        ans[only_right] = self._reach(rid, ids[only_right], bounds)
+        if both.any():
+            ans[both] = np.maximum(self._reach(lid, ids[both], bounds), self._reach(rid, ids[both], bounds))
+        return ans
 
 
 def run(args):
@@ -185,8 +258,8 @@ def run(args):
         raise ValueError('Invalid X/y: require same row count, finite X and binary y')
     if list(Xdf.columns) != source['feature_names']:
         raise ValueError('Training feature order differs from interval_inputs.json')
-    mapping, continuous = parse_mapping(args.mapping, Xdf.columns)
-    grids = make_grid(mapping, continuous)
+    mapping, continuous = parse_mapping(args.mapping, list(Xdf.columns), X)
+    grids = make_grid(X, continuous)
     gamma = int(math.floor(float(source['parameters']['lambda_reg']) * len(y) + 0.5))
     eps = float(source['parameters']['rashomon_mult'])
     records = source['trees']
@@ -198,7 +271,7 @@ def run(args):
         sig = canonical_signature(tree)
         feats = structure_feature_nodes(tree)
         thresholds = coords(tree)
-        indices = tuple(grids[f].index(c) for f, c in zip(feats, thresholds))
+        indices = tuple(split_index(grids[f], c) for f, c in zip(feats, thresholds))
         groups[sig].append({'tree_index': rec['tree_index'], 'indices': indices})
     if len({r['tree_index'] for r in records}) != len(records):
         raise ValueError('Duplicate tree indices')
@@ -206,8 +279,7 @@ def run(args):
     singleton_engines = {}
     objectives = {}
     for sig, trees in groups.items():
-        feats = tuple(k for k in collect_features(sig))
-        engine = CertificateEngine(sig, feats, grids, X, y, gamma, 0)
+        engine = CertificateEngine(sig, grids, X, y, gamma)
         singleton_engines[sig] = engine
         for t in trees:
             box = tuple((i, i) for i in t['indices'])
@@ -215,6 +287,7 @@ def run(args):
             if not math.isfinite(obj):
                 raise ValueError(f'Tree {t["tree_index"]} has empty leaf; check split encoding')
             objectives[t['tree_index']] = obj
+        engine.clear_memo()
     best = min(objectives.values())
     # Matches ArborEnum's rashomon_budget_: llround(reference * (1 + rashomon_mult)), kept iff obj <= bound.
     # ArborEnum's reference is its proxy objective; with a complete export it should equal the best exported tree.
@@ -261,7 +334,8 @@ def run(args):
                         for d, (lo, hi) in enumerate(B):
                             for direction in (-1, 1):
                                 new = (lo-1, hi) if direction == -1 else (lo, hi+1)
-                                if new[0] < 0 or new[1] >= len(grids[structure_feature_nodes_from_sig(sig)[d]]):
+                                # b = U[hi+1] must exist, so hi <= len(U) - 2.
+                                if new[0] < 0 or new[1] >= len(grids[structure_feature_nodes_from_sig(sig)[d]]) - 1:
                                     continue
                                 proposal = B[:d] + (new,) + B[d+1:]
                                 cert = engine.certificate(proposal, method)
@@ -288,6 +362,7 @@ def run(args):
                 boxes.append({'structure_id': gi, 'certificate': method, 'certificate_value': cert,
                               'threshold': theta, 'family_size': math.prod(b-a+1 for a,b in B),
                               'covered_exported_tree_indices': covered_ids, 'tree': tree_info})
+            engine.clear_memo()  # keep memory to one structure; per-box results stay cached
         expected = {t['tree_index'] for t in records}
         if coverage != expected:
             raise AssertionError(f'Coverage incomplete: {len(expected - coverage)} trees missing')
@@ -327,9 +402,11 @@ def describe_tree(sig, bounds_iter, grids, columns):
     _, f, fixed, left, right = sig
     if fixed is None:
         lo, hi = next(bounds_iter)
-        a, b = grids[f][lo], grids[f][hi]
+        # Half-open range I = [a, b) of training values; candidate_count = distinct training splits.
+        a, b = float(grids[f][lo]), float(grids[f][hi + 1])
         node = {'feature': columns[f], 'feature_index': f, 'continuous': True,
-                'threshold_range': [a, b], 'candidate_indices': [lo, hi], 'candidate_count': hi-lo+1}
+                'threshold_range': [a, b], 'threshold_range_type': 'half_open',
+                'candidate_indices': [lo, hi], 'candidate_count': hi-lo+1}
     else:
         node = {'feature': columns[f], 'feature_index': f, 'continuous': False,
                 'threshold_range': [fixed, fixed], 'candidate_count': 1}
@@ -338,16 +415,19 @@ def describe_tree(sig, bounds_iter, grids, columns):
     return node
 
 
-STANDARD_RESULTS_ROOT = Path(__file__).resolve().parent / 'standard_arborenum_results'
-ANYTIME_RESULTS_ROOT = Path(__file__).resolve().parent / 'anytime_arborenum_results'
-PRAIXS_RESULTS_ROOT = Path(__file__).resolve().parent / 'praxis_results'
+HERE = Path(__file__).resolve().parent
+# Results go to algo_1_greedy/<dataset>/<run label>/; per-run combined CSVs to algo_1_greedy/.
+OUTPUT_ROOT = HERE / 'algo_1_greedy'
 METHODS = ['band', 'profile', 'exact']
 # Per-root theta overrides: the two runs use different lambda/Rashomon settings, so cutoffs are not shared.
 # Last field: fall back to the max exported objective when no ArborEnum bound was saved (anytime only).
+# run label (output folder name) -> (input results root, theta overrides, theta_from_max_exported)
 RESULTS_ROOTS = {
-    'standard': (STANDARD_RESULTS_ROOT, {}, False),
-    'anytime': (ANYTIME_RESULTS_ROOT, {}, True),
-    'praxis': (PRAIXS_RESULTS_ROOT, {}, False),
+    'standard_arborenum': (HERE / 'standard_arborenum_results', {}, False),
+    'anytime_arborenum': (HERE / 'anytime_arborenum_results', {}, True),
+    'standard_arborenum_opt': (HERE / 'standard_arborenum_results_opt', {}, False),
+    'anytime_arborenum_opt': (HERE / 'anytime_arborenum_results_opt', {}, True),
+    'praxis': (HERE / 'praxis_results', {}, False),
 }
 
 
@@ -363,8 +443,8 @@ def run_root(label, root, theta_overrides, theta_from_max_exported):
             trees=inputs / 'interval_inputs.json',
             X=inputs / 'X_train.csv',
             y=inputs / 'y_train.csv',
-            mapping=dataset_dir / 'arborenum_feature_mapping.json',
-            out=dataset_dir / 'algorithm1_results',
+            mapping=find_mapping(dataset_dir),
+            out=OUTPUT_ROOT / name / label,
             dataset=name,
             theta=theta_overrides.get(name),
             theta_from_max_exported=theta_from_max_exported,
@@ -380,7 +460,8 @@ def run_root(label, root, theta_overrides, theta_from_max_exported):
         except Exception as e:
             print(f'[{label}/{name}] failed: {e}')
     if all_rows:
-        combined = root / 'algorithm1_all_results.csv'
+        OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
+        combined = OUTPUT_ROOT / f'{label}_all_results.csv'
         with combined.open('w', newline='') as f:
             writer = csv.DictWriter(f, fieldnames=list(all_rows[0])); writer.writeheader(); writer.writerows(all_rows)
         print('Saved combined results to', combined)

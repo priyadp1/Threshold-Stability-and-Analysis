@@ -5,7 +5,9 @@ standard_arborenum_results_opt/
 anytime_arborenum_results_opt/
 algo_1_greedy/
 algo_1_optimal/
+algo_1_hybrid/
 praxis_results/
+algo_1_binary_search/
 logs/
 __pycache__/
 # ArborEnum build artifacts

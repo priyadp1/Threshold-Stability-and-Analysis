@@ -6,7 +6,9 @@ import matplotlib.pyplot as plt
 from pathlib import Path
 
 standard_visualize_trees = ["diamonds" , "adult" , "heloc"]
-standard_results_root = Path(__file__).resolve().parent / 'standard_arborenum_results'
+# Greedy Algorithm 1 output for the standard ArborEnum run: algo_1_greedy/<dataset>/standard_arborenum/
+greedy_results_root = Path(__file__).resolve().parent / 'algo_1_greedy'
+greedy_run_label = 'standard_arborenum'
 plots_root = Path(__file__).resolve().parent / 'certified_tree_plots'
 certificates = ["band", "profile", "exact"]
 
@@ -16,6 +18,11 @@ def node_label(node):
     lo, hi = node["threshold_range"]
     if not node.get("continuous", True):
         return f"{node['feature']}\n(binary)"
+    if node.get("threshold_range_type") == "half_open":
+        if node["candidate_count"] == 1:
+            return f"{node['feature']}\n≤ t, t ∈ [{lo:g}, {hi:g})"
+        return f"{node['feature']}\n≤ t, t ∈ [{lo:g}, {hi:g})\n({node['candidate_count']} candidates)"
+    # Results written before the switch to half-open ranges.
     if lo == hi:
         return f"{node['feature']}\n≤ {lo:g}"
     return f"{node['feature']}\n≤ t, t ∈ [{lo:g}, {hi:g}]\n({node['candidate_count']} candidates)"
@@ -59,7 +66,7 @@ def plot_box(box, ax):
 
 
 for i in standard_visualize_trees:
-    results_dir = standard_results_root / i / 'algorithm1_results'
+    results_dir = greedy_results_root / i / greedy_run_label
     out_dir = plots_root / i
     out_dir.mkdir(parents=True, exist_ok=True)
 
