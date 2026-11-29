@@ -3,7 +3,7 @@
 #SBATCH --output=algorithm_1_%j.out
 #SBATCH --error=algorithm_1_%j.err
 #SBATCH --time=24:00:00
-#SBATCH --cpus-per-task=4
+#SBATCH --cpus-per-task=8
 #SBATCH --mem=48G
 
 set -e
