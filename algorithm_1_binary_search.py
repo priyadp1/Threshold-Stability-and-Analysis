@@ -68,14 +68,16 @@ def solve_structure(engine, sig, trees, V, P, method, args):
         if not engine.passes(box, method, P.theta):
             raise ValueError('Uncertified singleton: exported tree fails its own certificate')
         boxes, n_queries = [box], 1
-        stats = dict(strategy='single_box', proven_optimal=True, n_queries=n_queries)
+        stats = dict(strategy='single_box', proven_optimal=True, k_proven_optimal=True, n_queries=n_queries)
     elif d_eff == 1:
         boxes, n_queries = farthest_endpoint(engine, V, method, P.theta)
-        stats = dict(strategy='binary_search', proven_optimal=True, n_queries=n_queries)
+        stats = dict(strategy='binary_search', proven_optimal=True, k_proven_optimal=True, n_queries=n_queries)
     else:
+        # Uses hybrid's fast path: seed lower bound to skip enumeration, vectorized enumeration otherwise.
         pool, cands, selected, st = hybrid_solve_structure(engine, sig, trees, V, P, method, args)
         boxes = [pool[j] for j in selected]
         stats = dict(strategy='hybrid', hybrid_source=st['source'], proven_optimal=st['proven_optimal'],
+                     k_proven_optimal=st['k_proven_optimal'],
                      n_queries=0, n_pool=st['n_pool'], ilp_seconds=st['ilp_seconds'])
     masks = [covered_mask(V, B) for B in boxes]
     overlap = int(sum(m.sum() for m in masks)) - len(V)
@@ -97,7 +99,7 @@ def run(args):
         k_by = {'single_box': 0, 'binary_search': 0, 'hybrid': 0}
         seconds_by = {'single_box': 0.0, 'binary_search': 0.0, 'hybrid': 0.0}
         overlap_total, n_queries, n_pool, ilp_seconds, max_d_eff = 0, 0, 0, 0.0, 0
-        proven_optimal = True
+        proven_optimal, k_proven_optimal = True, True
         for gi, (sig, trees) in enumerate(P.groups.items()):
             engine = P.engines[sig]
             V = np.array([t['indices'] for t in trees], dtype=np.int64).reshape(len(trees), len(trees[0]['indices']))
@@ -112,6 +114,7 @@ def run(args):
             ilp_seconds += st.get('ilp_seconds', 0.0)
             max_d_eff = max(max_d_eff, st['d_eff'])
             proven_optimal &= st['proven_optimal']
+            k_proven_optimal &= st['k_proven_optimal']
 
             for B, mask in zip(selected, masks):
                 # The requested certificate itself, not the cheaper one that admitted the box.
@@ -147,6 +150,7 @@ def run(args):
                         'covered_trees': len(coverage), 'coverage_fraction': len(coverage) / n_records,
                         'all_boxes_certified': True,
                         'proven_optimal': proven_optimal,
+                        'k_proven_optimal': k_proven_optimal,
                         'binary_search_queries': n_queries,
                         'hybrid_candidate_intervals': n_pool,
                         'single_box_seconds': round(seconds_by['single_box'], 5),

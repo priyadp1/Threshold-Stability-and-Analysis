@@ -17,5 +17,9 @@ conda activate py312
 # Verify Python
 python --version
 
-# Run Algorithm 1 on the ArborEnum results
+# One thread per process so the parallel runs don't oversubscribe the 4 allocated CPUs
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+
+# Run Algorithm 1 (greedy, optimal, hybrid, binary_search) in parallel, one CPU each.
+# To run a subset: sbatch --export=ALL,ALGOS="hybrid binary_search" submit_algorithm_1.sh
 bash run_algorithm_1.sh
