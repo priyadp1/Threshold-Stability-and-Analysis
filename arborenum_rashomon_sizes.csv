@@ -1,0 +1,16 @@
+dataset,standard_not_opt,standard_opt,anytime_not_opt,anytime_opt
+abalone,1,1,234,1397
+adult,361,361,2,2
+aging,1,1,1,1
+bank,1,1,5,11
+bike,154,154,34973,34973
+churn,1,1,3172,4028
+compas,40,40,7697,7697
+credit,1,1,1,1
+diabetes,1,1,1,1
+diamonds,74,74,98,132
+heloc,5,5,22,94
+phishing,3,3,4,4
+pol,32280,32280,88416,88416
+shopping,782,782,4,4
+student,11,11,71860,71860

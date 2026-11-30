@@ -325,6 +325,9 @@ HERE = Path(__file__).resolve().parent
 # Results go to algo_1_hybrid/<dataset>/<run label>/; per-run combined CSVs to algo_1_hybrid/.
 OUTPUT_ROOT = HERE / 'algo_1_hybrid'
 METHODS = ['band', 'profile', 'exact']
+# Skip a dataset when its summary already has every method; set False to force a rerun.
+SKIP_EXISTING = True
+SUMMARY_FILE = 'algorithm1_hybrid_summary.json'
 # run label (output folder name) -> (input results root, theta overrides, theta_from_max_exported)
 RESULTS_ROOTS = {
     'standard_arborenum': (HERE / 'standard_arborenum_results', {}, False),
@@ -357,6 +360,13 @@ def run_root(label, root, theta_overrides, theta_from_max_exported):
             max_candidates=MAX_CANDIDATES_PER_STRUCTURE,
             time_limit=ILP_TIME_LIMIT_SECONDS,
         )
+        existing = args.out / SUMMARY_FILE
+        if SKIP_EXISTING and existing.exists():
+            prev = json.loads(existing.read_text())
+            if {r['certificate'] for r in prev} >= set(METHODS):
+                print(f'[{label}/{name}] skipping, results already in {existing}')
+                all_rows.extend({'run': label, **row} for row in prev)
+                continue
         missing = [str(f.relative_to(root)) for f in (args.trees, args.X, args.y, args.mapping) if not f.exists()]
         if missing:
             print(f'[{label}/{name}] skipping, missing: {", ".join(missing)}')
