@@ -16,7 +16,6 @@ ALGORITHMS = [  # (folder, label, color)
 
 
 def load():
-    """Return {(algo_label, certificate, dataset): (seconds, proven_optimal)}."""
     data = {}
     for folder, label, _ in ALGORITHMS:
         with open(ROOT / folder / f"{RUN}_all_results.csv") as fh:
