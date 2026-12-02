@@ -7,7 +7,6 @@ from sklearn.model_selection import train_test_split
 from sklearn.metrics import accuracy_score, classification_report, confusion_matrix
 from splinter import RESPLINTER, export_text
 from splinter.explore import explanation_size
-from splinter.rid import compute_rid
 from splinter.tree import MWLeaf, count_leaves, predict_encoded
 import random
 
@@ -27,8 +26,6 @@ N_CPUS          = 8
 RUNTIME_LIMIT_SECONDS = None       
 N_SAMPLED_TREES = 500             
 MAX_EXPORTED_TREES = 100_000       
-RID_N_BOOT      = 10             
-RID_SEED        = 0
 current = Path(__file__).resolve()
 while current.name != "Threshold-Stability-and-Analysis":
     current = current.parent
@@ -289,7 +286,6 @@ def run_config(dataset_name, X_train, X_test, y_train, y_test, max_k, beam_width
         "resplinter_tree_size.json",
         "resplinter_sampled_trees.json",
         "resplinter_first_tree_paths.txt",
-        "resplinter_rid.json",
         "interval_inputs/interval_inputs.json",
         "resplinter_thresholds.json",
     ]
@@ -371,37 +367,6 @@ def run_config(dataset_name, X_train, X_test, y_train, y_test, max_k, beam_width
     mu = float(np.mean([0 < c < n_counted for c in counts]))
     alpha_p90 = float(np.percentile(np.minimum(p, 1.0 - p), 90))
     majority_acc = accuracy_score(y_test, model.predict(X_test))
-    feature_names = list(X_train.columns)
-    print(f"  [RESPLINTER] Computing Rashomon Importance Distribution...")
-    try:
-        rid_start = time.perf_counter()
-        rid = compute_rid(
-            make_model(dataset_name, max_k, beam_width),
-            X_train,
-            y_train,
-            B=RID_N_BOOT,
-            random_state=RID_SEED,
-            out_dir=out_dir / "rid_checkpoints",
-        )
-        rid_duration = time.perf_counter() - rid_start
-
-        with open(out_dir / "resplinter_rid.json", "w") as f:
-            json.dump(
-                {
-                    "feature_names": feature_names,
-                    "mean_sub_mr": [float(rid.mean(j)) for j in range(len(feature_names))],
-                    "n_boot": rid.B,
-                    "n_boot_ok": rid.B_ok,
-                    "modes": list(rid.modes),
-                },
-                f,
-                indent=2,
-            )
-        rid.summary().to_csv(out_dir / "resplinter_rid_summary.csv")
-        rid_error = None
-    except Exception as e:
-        rid_duration = 0.0
-        rid_error = str(e)
 
     print("Get Tree Paths:")
     paths_str, leaf_preds = tree_paths_str(first_tree, model.classes_)
@@ -433,10 +398,6 @@ def run_config(dataset_name, X_train, X_test, y_train, y_test, max_k, beam_width
                 f"{np.median(sample_aes):.3f}")
         f.write(f"\nPredictive multiplicity: mu = {mu:.4f}, alpha_p90 = {alpha_p90:.4f}")
         f.write(f"\nMajority vote of the set, test accuracy: {majority_acc:.4f}")
-        if rid_error is None:
-            f.write(f"\nRID computed in {rid_duration:.2f} seconds (see resplinter_rid.json)")
-        else:
-            f.write(f"\nRID: Error - {rid_error}")
 
     print(f"  [RESPLINTER] Accuracy: {acc:.4f} | Time: {duration:.2f}s | Trees: {n_trees}")
 
