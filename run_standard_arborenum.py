@@ -112,12 +112,12 @@ DATASETS = {
     #     "drop_cols": ["label"],
     #     "label_map": None,
     # },
-    # "helena": {
-    #     "path": DATA_DIR / "helena_processed.csv",
-    #     "target_col": "label",
-    #     "drop_cols": ["label"],
-    #     "label_map": None,
-    # },
+    "helena": {
+        "path": DATA_DIR / "helena_processed.csv",
+        "target_col": "label",
+        "drop_cols": ["label"],
+        "label_map": None,
+    },
     # "heloc": {
     #     "path": DATA_DIR / "heloc_processed.csv",
     #     "target_col": "label",
@@ -148,42 +148,42 @@ DATASETS = {
     #     "drop_cols": ["label"],
     #     "label_map": None,
     # },
-    # "news": {
-    #     "path": DATA_DIR / "news_processed.csv",
+    "news": {
+        "path": DATA_DIR / "news_processed.csv",
+        "target_col": "label",
+        "drop_cols": ["label"],
+        "label_map": None,
+    },
+    # "phishing": {
+    #     "path": DATA_DIR / "phishing_processed.csv",
     #     "target_col": "label",
     #     "drop_cols": ["label"],
     #     "label_map": None,
     # },
-    "phishing": {
-        "path": DATA_DIR / "phishing_processed.csv",
-        "target_col": "label",
-        "drop_cols": ["label"],
-        "label_map": None,
-    },
-    "pol": {
-        "path": DATA_DIR / "pol_processed.csv",
-        "target_col": "label",
-        "drop_cols": ["label"],
-        "label_map": None,
-    },
+    # "pol": {
+    #     "path": DATA_DIR / "pol_processed.csv",
+    #     "target_col": "label",
+    #     "drop_cols": ["label"],
+    #     "label_map": None,
+    # },
     # "rl": {
     #     "path": DATA_DIR / "rl_processed.csv",
     #     "target_col": "label",
     #     "drop_cols": ["label"],
     #     "label_map": None,
     # },
-    "shopping": {
-        "path": DATA_DIR / "shopping_processed.csv",
-        "target_col": "label",
-        "drop_cols": ["label"],
-        "label_map": None,
-    },
-    "spambase": {
-        "path": DATA_DIR / "spambase_processed.csv",
-        "target_col": "label",
-        "drop_cols": ["label"],
-        "label_map": None,
-    },
+    # "shopping": {
+    #     "path": DATA_DIR / "shopping_processed.csv",
+    #     "target_col": "label",
+    #     "drop_cols": ["label"],
+    #     "label_map": None,
+    # },
+    # "spambase": {
+    #     "path": DATA_DIR / "spambase_processed.csv",
+    #     "target_col": "label",
+    #     "drop_cols": ["label"],
+    #     "label_map": None,
+    # },
     # "student": {
     #     "path": DATA_DIR / "student_processed.csv",
     #     "target_col": "label",
@@ -196,12 +196,12 @@ DATASETS = {
     #     "drop_cols": ["label"],
     #     "label_map": None,
     # },
-    # "wine": {
-    #     "path": DATA_DIR / "wine_processed.csv",
-    #     "target_col": "label",
-    #     "drop_cols": ["label"],
-    #     "label_map": None,
-    # },
+    "wine": {
+        "path": DATA_DIR / "wine_processed.csv",
+        "target_col": "label",
+        "drop_cols": ["label"],
+        "label_map": None,
+    },
 }
 
 

@@ -103,24 +103,24 @@ DATASETS = {
     #     "drop_cols": ["label"],
     #     "label_map": None,
     # },
-    "diamonds": {
-        "path": DATA_DIR / "diamonds_processed.csv",
-        "target_col": "label",
-        "drop_cols": ["label"],
-        "label_map": None,
-    },
+    # "diamonds": {
+    #     "path": DATA_DIR / "diamonds_processed.csv",
+    #     "target_col": "label",
+    #     "drop_cols": ["label"],
+    #     "label_map": None,
+    # },
     # "droid": {
     #     "path": DATA_DIR / "droid_processed.csv",
     #     "target_col": "label",
     #     "drop_cols": ["label"],
     #     "label_map": None,
     # },
-    # "helena": {
-    #     "path": DATA_DIR / "helena_processed.csv",
-    #     "target_col": "label",
-    #     "drop_cols": ["label"],
-    #     "label_map": None,
-    # },
+    "helena": {
+        "path": DATA_DIR / "helena_processed.csv",
+        "target_col": "label",
+        "drop_cols": ["label"],
+        "label_map": None,
+    },
     # "heloc": {
     #     "path": DATA_DIR / "heloc_processed.csv",
     #     "target_col": "label",
@@ -151,12 +151,12 @@ DATASETS = {
     #     "drop_cols": ["label"],
     #     "label_map": None,
     # },
-    # "news": {
-    #     "path": DATA_DIR / "news_processed.csv",
-    #     "target_col": "label",
-    #     "drop_cols": ["label"],
-    #     "label_map": None,
-    # },
+    "news": {
+        "path": DATA_DIR / "news_processed.csv",
+        "target_col": "label",
+        "drop_cols": ["label"],
+        "label_map": None,
+    },
     # "phishing": {
     #     "path": DATA_DIR / "phishing_processed.csv",
     #     "target_col": "label",
@@ -199,12 +199,12 @@ DATASETS = {
     #     "drop_cols": ["label"],
     #     "label_map": None,
     # },
-    # "wine": {
-    #     "path": DATA_DIR / "wine_processed.csv",
-    #     "target_col": "label",
-    #     "drop_cols": ["label"],
-    #     "label_map": None,
-    # },
+    "wine": {
+        "path": DATA_DIR / "wine_processed.csv",
+        "target_col": "label",
+        "drop_cols": ["label"],
+        "label_map": None,
+    },
 }
 
 

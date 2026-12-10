@@ -7,9 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 from algorithm_1_greedy import describe_tree, find_mapping
 from algorithm_1_hybrid import solve_structure as hybrid_solve_structure
-from algorithm_1_optimal import (
-    ILP_TIME_LIMIT_SECONDS, MAX_CANDIDATES_PER_STRUCTURE, TOL, covered_mask, load_problem,
-)
+from algorithm_1_optimal import TOL, covered_mask, load_problem
 
 
 def effective_dimensionality(V):
@@ -73,12 +71,11 @@ def solve_structure(engine, sig, trees, V, P, method, args):
         boxes, n_queries = farthest_endpoint(engine, V, method, P.theta)
         stats = dict(strategy='binary_search', proven_optimal=True, k_proven_optimal=True, n_queries=n_queries)
     else:
-        # Uses hybrid's fast path: seed lower bound to skip enumeration, vectorized enumeration otherwise.
+        # Hybrid's greedy cover plus its seed lower bound (no ILP).
         pool, cands, selected, st = hybrid_solve_structure(engine, sig, trees, V, P, method, args)
         boxes = [pool[j] for j in selected]
         stats = dict(strategy='hybrid', hybrid_source=st['source'], proven_optimal=st['proven_optimal'],
-                     k_proven_optimal=st['k_proven_optimal'],
-                     n_queries=0, n_pool=st['n_pool'], ilp_seconds=st['ilp_seconds'])
+                     k_proven_optimal=st['k_proven_optimal'], n_queries=0)
     masks = [covered_mask(V, B) for B in boxes]
     overlap = int(sum(m.sum() for m in masks)) - len(V)
     if d_eff <= 1 and overlap != 0:
@@ -98,7 +95,7 @@ def run(args):
         strategies = {'single_box': 0, 'binary_search': 0, 'hybrid': 0}
         k_by = {'single_box': 0, 'binary_search': 0, 'hybrid': 0}
         seconds_by = {'single_box': 0.0, 'binary_search': 0.0, 'hybrid': 0.0}
-        overlap_total, n_queries, n_pool, ilp_seconds, max_d_eff = 0, 0, 0, 0.0, 0
+        overlap_total, n_queries, max_d_eff = 0, 0, 0
         proven_optimal, k_proven_optimal = True, True
         for gi, (sig, trees) in enumerate(P.groups.items()):
             engine = P.engines[sig]
@@ -110,8 +107,6 @@ def run(args):
             seconds_by[s] += st['seconds']
             overlap_total += st['overlap']
             n_queries += st['n_queries']
-            n_pool += st.get('n_pool', 0)
-            ilp_seconds += st.get('ilp_seconds', 0.0)
             max_d_eff = max(max_d_eff, st['d_eff'])
             proven_optimal &= st['proven_optimal']
             k_proven_optimal &= st['k_proven_optimal']
@@ -152,11 +147,9 @@ def run(args):
                         'proven_optimal': proven_optimal,
                         'k_proven_optimal': k_proven_optimal,
                         'binary_search_queries': n_queries,
-                        'hybrid_candidate_intervals': n_pool,
                         'single_box_seconds': round(seconds_by['single_box'], 5),
                         'binary_search_seconds': round(seconds_by['binary_search'], 5),
                         'hybrid_seconds': round(seconds_by['hybrid'], 5),
-                        'ilp_seconds': round(ilp_seconds, 5),
                         'runtime_seconds': round(elapsed, 5),
                         'gamma': P.gamma, 'best_exported_objective': P.best, 'theta': P.theta,
                         'theta_source': P.theta_source,
@@ -211,8 +204,6 @@ def run_root(label, root, theta_overrides, theta_from_max_exported):
             theta=theta_overrides.get(name),
             theta_from_max_exported=theta_from_max_exported,
             methods=METHODS,
-            max_candidates=MAX_CANDIDATES_PER_STRUCTURE,
-            time_limit=ILP_TIME_LIMIT_SECONDS,
         )
         existing = args.out / SUMMARY_FILE
         if SKIP_EXISTING and existing.exists():

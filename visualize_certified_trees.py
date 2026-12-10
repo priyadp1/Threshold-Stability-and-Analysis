@@ -5,10 +5,17 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from pathlib import Path
 
-standard_visualize_trees = ["diamonds" , "adult" , "heloc"]
-# Greedy Algorithm 1 output for the standard ArborEnum run: algo_1_greedy/<dataset>/standard_arborenum/
-greedy_results_root = Path(__file__).resolve().parent / 'algo_1_greedy'
-greedy_run_label = 'standard_arborenum'
+ROOT = Path(__file__).resolve().parent
+algorithms = [("algo_1_greedy", ""), ("algo_1_binary_search", "dacc_"), ("algo_1_hybrid", "hybrid_")]
+# Per run: small datasets with Rashomon set > 1 and real compression
+# (Rashomon size -> certified tree count range across algorithms/certificates).
+datasets_per_run = {
+    "standard_arborenum":     ["diamonds", "shopping"],  # 74 -> 4-10,  782 -> 2-27
+    "standard_arborenum_opt": ["diamonds", "shopping"],  # 74 -> 4-10,  782 -> 2-27
+    "anytime_arborenum":      ["shopping", "diamonds"],  # 4 -> 2-3,    98 -> 16-33
+    "anytime_arborenum_opt":  ["shopping", "diamonds"],  # 4 -> 2-3,   132 -> 17-37
+    "praxis":                 ["shopping", "diamonds"],  # 9 -> 1-6,    38 -> 4-9
+}
 plots_root = Path(__file__).resolve().parent / 'certified_tree_plots'
 certificates = ["band", "profile", "exact"]
 
@@ -65,28 +72,31 @@ def plot_box(box, ax):
                  f"(θ = {box['threshold']:g}) | covers {box['family_size']} trees", fontsize=9)
 
 
-for i in standard_visualize_trees:
-    results_dir = greedy_results_root / i / greedy_run_label
-    out_dir = plots_root / i
-    out_dir.mkdir(parents=True, exist_ok=True)
+for algo, tag in algorithms:
+    for run, run_datasets in datasets_per_run.items():
+        for i in run_datasets:
+            results_dir = ROOT / algo / i / run
+            out_dir = plots_root / algo / run / i
+            out_dir.mkdir(parents=True, exist_ok=True)
 
-    print(pd.read_csv(results_dir / 'algorithm1_summary.csv')
-          [["dataset", "certificate", "n_exported_trees", "n_structures", "n_interval_trees", "coverage_fraction"]])
+            print(f"\n== {algo} / {run} / {i}")
+            print(pd.read_csv(results_dir / f'algorithm1_{tag}summary.csv')
+                  [["dataset", "certificate", "n_exported_trees", "n_structures", "n_interval_trees", "coverage_fraction"]])
 
-    for cert in certificates:
-        path = results_dir / f'interval_trees_{cert}.json'
-        if not path.exists():
-            continue
-        with open(path) as f:
-            boxes = json.load(f)["boxes"]
+            for cert in certificates:
+                path = results_dir / f'interval_trees_{tag}{cert}.json'
+                if not path.exists():
+                    continue
+                with open(path) as f:
+                    boxes = json.load(f)["boxes"]
 
-        cert_dir = out_dir / cert
-        cert_dir.mkdir(exist_ok=True)
-        for b, box in enumerate(boxes):
-            n_leaves = len([p for p in layout(box["tree"])[1] if p[3] is None])
-            fig, ax = plt.subplots(figsize=(max(6, 2.6 * n_leaves), 4.5))
-            plot_box(box, ax)
-            fig.tight_layout()
-            fig.savefig(cert_dir / f'box_{b:03d}.png', dpi=150)
-            plt.close(fig)
-        print(f"{i}/{cert}: saved {len(boxes)} certified trees to {cert_dir}")
+                cert_dir = out_dir / cert
+                cert_dir.mkdir(exist_ok=True)
+                for b, box in enumerate(boxes):
+                    n_leaves = len([p for p in layout(box["tree"])[1] if p[3] is None])
+                    fig, ax = plt.subplots(figsize=(max(6, 2.6 * n_leaves), 4.5))
+                    plot_box(box, ax)
+                    fig.tight_layout()
+                    fig.savefig(cert_dir / f'box_{b:03d}.png', dpi=150)
+                    plt.close(fig)
+                print(f"{algo}/{run}/{i}/{cert}: saved {len(boxes)} certified trees to {cert_dir}")

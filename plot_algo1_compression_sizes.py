@@ -5,52 +5,57 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent
-RUN = "standard_arborenum"
+RUN_1 = "standard_arborenum"
+RUN_2 = "anytime_arborenum"
+RUN_3 = "standard_arborenum_opt"
+RUN_4 = "anytime_arborenum_opt"
+RUN_5 = "praxis"
+all_runs = [RUN_1, RUN_2, RUN_3, RUN_4, RUN_5]
 CERTIFICATES = ["band", "profile", "exact"]
 ALGORITHMS = [  # (folder, label, color)
     ("algo_1_greedy", "Greedy", "#2a78d6"),
     ("algo_1_binary_search", "Binary search", "#eb6834"),
     ("algo_1_hybrid", "Hybrid", "#1baf7a"),
-    ("algo_1_optimal", "Optimal", "#eda100"),
+    # ("algo_1_optimal", "Optimal", "#eda100"),  # only has standard_arborenum results so far
 ]
 
 
 def load():
-    """Return {(algo_label, certificate, dataset): (n_interval_trees, proven_optimal)}."""
     data = {}
     for folder, label, _ in ALGORITHMS:
-        with open(ROOT / folder / f"{RUN}_all_results.csv") as fh:
-            for row in csv.DictReader(fh):
-                proven = row.get("proven_optimal", "True") != "False"
-                data[(label, row["certificate"], row["dataset"])] = (
-                    int(row["n_interval_trees"]), proven)
+        for run in all_runs:
+            with open(ROOT / folder / f"{run}_all_results.csv") as fh:
+                for row in csv.DictReader(fh):
+                    proven = row.get("proven_optimal", "True") != "False"
+                    data[(run, label, row["certificate"], row["dataset"])] = (
+                        int(row["n_interval_trees"]), proven)
     return data
 
 
 def main():
     data = load()
-    datasets = sorted({k[2] for k in data})
+    for run in all_runs:
+        plot_run(data, run)
+
+
+def plot_run(data, run):
+    datasets = sorted({k[3] for k in data if k[0] == run})
     x = np.arange(len(datasets))
     n = len(ALGORITHMS)
     width = 0.8 / n
 
     handles = [plt.Rectangle((0, 0), 1, 1, color=c) for _, _, c in ALGORITHMS]
     labels = [l for _, l, _ in ALGORITHMS]
-    handles.append(plt.Rectangle((0, 0), 1, 1, facecolor="#9c9b96",
-                                 hatch="////", edgecolor="white", linewidth=0))
-    labels.append("Not proven optimal")
 
     for cert in CERTIFICATES:
         fig, ax = plt.subplots(figsize=(15, 5.5))
         for i, (_, label, color) in enumerate(ALGORITHMS):
             offset = (i - (n - 1) / 2) * width
             for xi, d in zip(x, datasets):
-                if (label, cert, d) not in data:
+                if (run, label, cert, d) not in data:
                     continue
-                size, proven = data[(label, cert, d)]
-                ax.bar(xi + offset, size, width - 0.03, color=color,
-                       hatch=None if proven else "////", edgecolor="white",
-                       linewidth=0)
+                size, _ = data[(run, label, cert, d)]
+                ax.bar(xi + offset, size, width - 0.03, color=color, linewidth=0)
         ax.set_yscale("log")
         ax.set_ylim(0.5, 1e5)
         ax.set_xticks(x)
@@ -64,10 +69,10 @@ def main():
             ax.spines[side].set_color("#b5b4ae")
 
         fig.legend(handles, labels, loc="upper right", ncol=len(labels), frameon=False)
-        fig.suptitle(f"Algorithm 1 compression size on standard ArborEnum: {cert} certificate",
+        fig.suptitle(f"Algorithm 1 compression size on {run}: {cert} certificate",
                      fontsize=14, x=0.01, ha="left")
         fig.tight_layout(rect=(0, 0, 1, 0.93))
-        out = ROOT / f"algo1_standard_compression_sizes_{cert}.png"
+        out = ROOT / f"algo1_{run}_compression_sizes_{cert}.png"
         fig.savefig(out, dpi=200)
         plt.close(fig)
         print(f"Saved {out}")

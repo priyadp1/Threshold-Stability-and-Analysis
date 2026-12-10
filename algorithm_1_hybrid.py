@@ -6,12 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import numpy as np
 from algorithm_1_greedy import describe_tree, find_mapping, structure_feature_nodes_from_sig
-from algorithm_1_optimal import (
-    ILP_TIME_LIMIT_SECONDS, MAX_CANDIDATES_PER_STRUCTURE, TOL, covered_mask, load_problem,
-    solve_lexicographic,
-)
-SKIP_ENUMERATION_WHEN_K_PROVEN = True
-DOMINANCE_CHUNK_CELLS = 4_000_000
+from algorithm_1_optimal import TOL, covered_mask, load_problem
 
 
 def inside(V, lo, hi):
@@ -74,162 +69,30 @@ def seeds_pairwise_incompatible(engine, V, seeds, method, theta):
     return True
 
 
-class RejectedBoxes:
-    def __init__(self, d):
-        self.lo = np.empty((64, d), dtype=np.int64)
-        self.hi = np.empty((64, d), dtype=np.int64)
-        self.n = 0
-
-    def add(self, lo, hi):
-        if self.n == len(self.lo):
-            self.lo = np.concatenate([self.lo, np.empty_like(self.lo)])
-            self.hi = np.concatenate([self.hi, np.empty_like(self.hi)])
-        self.lo[self.n], self.hi[self.n] = lo, hi
-        self.n += 1
-
-    def any_inside(self, lo, hi, start=0):
-        s, e = self.lo[start:self.n], self.hi[start:self.n]
-        return len(s) > 0 and bool(np.any(np.all(s >= lo, axis=1) & np.all(e <= hi, axis=1)))
-
-    def any_inside_batch(self, LO, HI):
-        m, d = LO.shape
-        out = np.zeros(m, dtype=bool)
-        if self.n == 0 or m == 0:
-            return out
-        s, e = self.lo[:self.n], self.hi[:self.n]
-        step = max(1, DOMINANCE_CHUNK_CELLS // max(1, self.n * max(d, 1)))
-        for i in range(0, m, step):
-            lo, hi = LO[i:i + step, None, :], HI[i:i + step, None, :]
-            out[i:i + step] = np.any(np.all(s[None] >= lo, axis=2) & np.all(e[None] <= hi, axis=2), axis=1)
-        return out
-
-
-def enumerate_candidates_fast(engine, V, method, theta, limit):
-    n, d = V.shape
-    projection = tuple((int(V[:, j].min()), int(V[:, j].max())) for j in range(d))
-    if engine.passes(projection, method, theta):
-        # One box covers every tree of this structure: K*_s = 1 and overlap 0, so this is optimal.
-        return {projection: np.ones(n, dtype=bool)}, True
-
-    candidates, rejected = {}, set()
-    minimal_rejected = RejectedBoxes(d)
-    frontier = []
-    for i in range(n):
-        box = tuple((int(v), int(v)) for v in V[i])
-        if box in candidates:
-            continue
-        if not engine.passes(box, method, theta):
-            raise AssertionError('Exported tree is not certified as a singleton box')
-        candidates[box] = inside(V, V[i], V[i])
-        frontier.append(box)
-
-    complete = True
-    while frontier and complete:
-        next_frontier = []
-        for box in frontier:
-            unc = V[~candidates[box]]
-            if not len(unc):
-                continue
-            lo = np.fromiter((a for a, _ in box), dtype=np.int64, count=d)
-            hi = np.fromiter((b for _, b in box), dtype=np.int64, count=d)
-            joins = np.hstack([np.minimum(lo, unc), np.maximum(hi, unc)])
-            # Distinct joins in first-occurrence order, matching the original per-tree loop.
-            _, first = np.unique(joins, axis=0, return_index=True)
-            joins = joins[np.sort(first)]
-            keys = [tuple(zip(r[:d], r[d:])) for r in joins.tolist()]
-            fresh = np.fromiter((k not in candidates and k not in rejected for k in keys),
-                                dtype=bool, count=len(keys))
-            idx = np.flatnonzero(fresh)
-            if not len(idx):
-                continue
-            # Monotone certificate: no superset of a rejected box can pass either.
-            r0 = minimal_rejected.n
-            dominated = minimal_rejected.any_inside_batch(joins[idx, :d], joins[idx, d:])
-            for j, dom in zip(idx.tolist(), dominated.tolist()):
-                new = keys[j]
-                nlo, nhi = joins[j, :d], joins[j, d:]
-                # Also check boxes rejected earlier in this same batch.
-                if dom or minimal_rejected.any_inside(nlo, nhi, start=r0):
-                    rejected.add(new)
-                    continue
-                if not engine.passes(new, method, theta):
-                    rejected.add(new)
-                    minimal_rejected.add(nlo, nhi)
-                    continue
-                candidates[new] = inside(V, nlo, nhi)
-                next_frontier.append(new)
-                if len(candidates) >= limit:
-                    complete = False
-                    break
-            if not complete:
-                break
-        frontier = next_frontier
-    return candidates, complete
-
 
 def solve_structure(engine, sig, trees, V, P, method, args):
     t0 = time.perf_counter()
     greedy, seeds = greedy_structure_boxes(engine, sig, trees, P.grids, P.objectives, method, P.theta)
+    pool = list(dict.fromkeys(greedy))
     greedy_seconds = time.perf_counter() - t0
-    n = len(V)
+    cands = {B: covered_mask(V, B) for B in pool}
+    overlap = int(sum(m.sum() for m in cands.values())) - len(V)
+    stats = {'k': len(pool), 'overlap': overlap, 'greedy_seconds': greedy_seconds, 'bound_seconds': 0.0}
 
-    if SKIP_ENUMERATION_WHEN_K_PROVEN and len(greedy) > 1:
-        t0 = time.perf_counter()
-        k_proven = seeds_pairwise_incompatible(engine, V, seeds, method, P.theta)
-        bound_seconds = time.perf_counter() - t0
-        if k_proven:
-            cands = {B: covered_mask(V, B) for B in greedy}
-            pool = list(cands)
-            overlap = int(sum(m.sum() for m in cands.values())) - n
-            stats = {'greedy_k': len(pool), 'n_enumerated': 0, 'n_greedy_added': 0, 'n_pool': len(pool),
-                     'enumeration_complete': True, 'ilp_seconds': 0.0, 'greedy_seconds': greedy_seconds,
-                     'cand_seconds': bound_seconds, 'source': 'greedy_k_optimal',
-                     'k_proven_optimal': True, 'proven_optimal': overlap == 0, 'k': len(pool),
-                     'overlap': overlap}
-            return pool, cands, list(range(len(pool))), stats
-        greedy_seconds += bound_seconds
-
-    t0 = time.perf_counter()
-    cands, complete = enumerate_candidates_fast(engine, V, method, P.theta, args.max_candidates)
-    n_enumerated = len(cands)
-    n_greedy_added = 0
-    for B in greedy:
-        if B not in cands:
-            cands[B] = covered_mask(V, B)
-            n_greedy_added += 1
-    cand_seconds = time.perf_counter() - t0
-
-    pool = list(cands)
-    index = {B: j for j, B in enumerate(pool)}
-    greedy_sel = [index[B] for B in dict.fromkeys(greedy)]
-    greedy_overlap = int(sum(cands[pool[j]].sum() for j in greedy_sel)) - n
-    stats = {'greedy_k': len(greedy_sel), 'n_enumerated': n_enumerated, 'n_greedy_added': n_greedy_added,
-             'n_pool': len(pool), 'enumeration_complete': complete, 'ilp_seconds': 0.0,
-             'greedy_seconds': greedy_seconds, 'cand_seconds': cand_seconds}
-
-    if len(greedy_sel) == 1:
+    if len(pool) == 1:
         # One certified box covers everything: K* = 1, overlap 0, nothing to improve.
-        stats.update(source='greedy_trivial', proven_optimal=True, k_proven_optimal=True, k=1, overlap=0)
-        return pool, cands, greedy_sel, stats
+        stats.update(source='greedy_trivial', proven_optimal=True, k_proven_optimal=True)
+        return pool, cands, [0], stats
 
-    A = np.column_stack([cands[B] for B in pool])
-    try:
-        selected, k_ilp, overlap_ilp, info = solve_lexicographic(A, args.time_limit)
-        stats['ilp_seconds'] = info['ilp_seconds']
-        ilp_optimal = info['proven_optimal']
-    except RuntimeError as e:
-        print(f'    ILP failed ({e}); using greedy')
-        selected, k_ilp, overlap_ilp, ilp_optimal = None, math.inf, math.inf, False
-
-    if selected is not None and (k_ilp, overlap_ilp) <= (len(greedy_sel), greedy_overlap):
-        source = 'ilp_improved' if k_ilp < len(greedy_sel) else 'ilp_tie'
-        stats.update(source=source, proven_optimal=complete and ilp_optimal,
-                     k_proven_optimal=complete and ilp_optimal, k=k_ilp, overlap=overlap_ilp)
-        return pool, cands, list(selected), stats
-    # Greedy is in the pool, so an optimal ILP can never land here; only a time-limited/failed one.
-    stats.update(source='greedy_fallback', proven_optimal=False, k_proven_optimal=False,
-                 k=len(greedy_sel), overlap=greedy_overlap)
-    return pool, cands, greedy_sel, stats
+    # Pairwise-incompatible seeds need one box each, so greedy's K is a proven lower bound.
+    t0 = time.perf_counter()
+    k_proven = seeds_pairwise_incompatible(engine, V, seeds, method, P.theta)
+    stats['bound_seconds'] = time.perf_counter() - t0
+    if k_proven:
+        stats.update(source='greedy_k_optimal', proven_optimal=overlap == 0, k_proven_optimal=True)
+    else:
+        stats.update(source='greedy_unproven', proven_optimal=False, k_proven_optimal=False)
+    return pool, cands, list(range(len(pool))), stats
 
 
 def run(args):
@@ -240,21 +103,16 @@ def run(args):
     for method in args.methods:
         start = time.perf_counter()
         boxes, coverage = [], set()
-        totals = dict(k=0, overlap=0, greedy_k=0, n_enumerated=0, n_greedy_added=0, n_pool=0,
-                      ilp_seconds=0.0, greedy_seconds=0.0, cand_seconds=0.0)
-        sources = {'greedy_trivial': 0, 'greedy_k_optimal': 0, 'ilp_improved': 0, 'ilp_tie': 0,
-                   'greedy_fallback': 0}
-        enumeration_complete, proven_optimal, k_proven_optimal = True, True, True
+        totals = dict(k=0, overlap=0, greedy_seconds=0.0, bound_seconds=0.0)
+        sources = {'greedy_trivial': 0, 'greedy_k_optimal': 0, 'greedy_unproven': 0}
+        proven_optimal, k_proven_optimal = True, True
         for gi, (sig, trees) in enumerate(P.groups.items()):
             engine = P.engines[sig]
             V = np.array([t['indices'] for t in trees], dtype=np.int64).reshape(len(trees), -1)
             pool, cands, selected, st = solve_structure(engine, sig, trees, V, P, method, args)
-            if st['k'] > st['greedy_k']:
-                raise AssertionError('Hybrid used more boxes than greedy')
             for key in totals:
                 totals[key] += st[key]
             sources[st['source']] += 1
-            enumeration_complete &= st['enumeration_complete']
             proven_optimal &= st['proven_optimal']
             k_proven_optimal &= st['k_proven_optimal']
 
@@ -276,31 +134,22 @@ def run(args):
             raise AssertionError(f'Coverage incomplete: {len(expected - coverage)} trees missing')
         elapsed = time.perf_counter() - start
         n_records = len(P.records)
-        summary.append({'dataset': args.dataset, 'certificate': method, 'solver': 'hybrid_greedy_ilp',
+        summary.append({'dataset': args.dataset, 'certificate': method, 'solver': 'hybrid_greedy',
                         'n_training': len(P.y), 'n_features': P.X.shape[1],
                         'n_total_trees': P.source['n_total_trees'], 'n_exported_trees': n_records,
                         'n_structures': len(P.groups),
-                        'n_enumerated_candidates': totals['n_enumerated'],
-                        'n_greedy_candidates_added': totals['n_greedy_added'],
-                        'n_candidate_intervals': totals['n_pool'],
-                        'n_interval_trees': len(boxes), 'n_greedy_interval_trees': totals['greedy_k'],
-                        'boxes_saved_vs_greedy': totals['greedy_k'] - len(boxes),
+                        'n_interval_trees': len(boxes),
                         'redundant_coverage': totals['overlap'],
                         'compression_ratio': round(n_records / len(boxes), 6),
-                        'greedy_compression_ratio': round(n_records / totals['greedy_k'], 6),
                         'structures_trivial': sources['greedy_trivial'],
                         'structures_greedy_k_optimal': sources['greedy_k_optimal'],
-                        'structures_ilp_improved': sources['ilp_improved'],
-                        'structures_ilp_tie': sources['ilp_tie'],
-                        'structures_greedy_fallback': sources['greedy_fallback'],
+                        'structures_greedy_unproven': sources['greedy_unproven'],
                         'covered_trees': len(coverage), 'coverage_fraction': len(coverage) / n_records,
                         'all_boxes_certified': True,
-                        'candidate_enumeration_complete': enumeration_complete,
                         'proven_optimal': proven_optimal,
                         'k_proven_optimal': k_proven_optimal,
                         'greedy_seconds': round(totals['greedy_seconds'], 5),
-                        'candidate_seconds': round(totals['cand_seconds'], 5),
-                        'ilp_seconds': round(totals['ilp_seconds'], 5),
+                        'bound_seconds': round(totals['bound_seconds'], 5),
                         'runtime_seconds': round(elapsed, 5),
                         'gamma': P.gamma, 'best_exported_objective': P.best, 'theta': P.theta,
                         'theta_source': P.theta_source,
@@ -308,11 +157,9 @@ def run(args):
         (out / f'interval_trees_hybrid_{method}.json').write_text(
             json.dumps({'metadata': summary[-1], 'boxes': boxes}, indent=2))
         flag = '' if proven_optimal else ' [NOT proven optimal]'
-        print(f'{method:8s} {len(boxes):4d} interval trees (greedy {totals["greedy_k"]}) | '
+        print(f'{method:8s} {len(boxes):4d} interval trees | '
               f'{n_records / len(boxes):.3f}x | overlap {totals["overlap"]} | '
-              f'{totals["n_pool"]} candidates (+{totals["n_greedy_added"]} from greedy) | '
-              f'K proven by bound {sources["greedy_k_optimal"]}, '
-              f'improved {sources["ilp_improved"]}, fallback {sources["greedy_fallback"]} | '
+              f'K proven by bound {sources["greedy_k_optimal"]}, unproven {sources["greedy_unproven"]} | '
               f'time {elapsed:.2f}s | coverage {len(coverage)}/{n_records}{flag}')
     with (out / 'algorithm1_hybrid_summary.csv').open('w', newline='') as f:
         writer = csv.DictWriter(f, fieldnames=list(summary[0])); writer.writeheader(); writer.writerows(summary)
@@ -357,8 +204,6 @@ def run_root(label, root, theta_overrides, theta_from_max_exported):
             theta=theta_overrides.get(name),
             theta_from_max_exported=theta_from_max_exported,
             methods=METHODS,
-            max_candidates=MAX_CANDIDATES_PER_STRUCTURE,
-            time_limit=ILP_TIME_LIMIT_SECONDS,
         )
         existing = args.out / SUMMARY_FILE
         if SKIP_EXISTING and existing.exists():
