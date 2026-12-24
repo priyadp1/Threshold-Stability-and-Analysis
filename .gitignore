@@ -9,6 +9,7 @@ algo_1_hybrid/
 praxis_results/
 algo_1_binary_search/
 certified_tree_plots/
+box_overlap/
 logs/
 __pycache__/
 # ArborEnum build artifacts
