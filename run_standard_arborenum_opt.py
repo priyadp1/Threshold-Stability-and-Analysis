@@ -112,12 +112,12 @@ DATASETS = {
     #     "drop_cols": ["label"],
     #     "label_map": None,
     # },
-    "helena": {
-        "path": DATA_DIR / "helena_processed.csv",
-        "target_col": "label",
-        "drop_cols": ["label"],
-        "label_map": None,
-    },
+    # "helena": {
+    #     "path": DATA_DIR / "helena_processed.csv",
+    #     "target_col": "label",
+    #     "drop_cols": ["label"],
+    #     "label_map": None,
+    # },
     # "heloc": {
     #     "path": DATA_DIR / "heloc_processed.csv",
     #     "target_col": "label",

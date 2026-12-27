@@ -4,19 +4,21 @@ import math
 from collections import defaultdict
 from functools import lru_cache
 from pathlib import Path
-
 import numpy as np
 import pandas as pd
 
 from algorithm_1_greedy import RESULTS_ROOTS, CertificateEngine
 
 HERE = Path(__file__).resolve().parent
+OUTPUT_ROOT = HERE / 'box_overlap'
 TOL = 1e-8
 ALGORITHMS = ['greedy', 'optimal', 'hybrid', 'binary_search']
 RUNS = list(RESULTS_ROOTS)
 CERTIFICATES = ['band', 'profile', 'exact']
 WRITE_TABLES = True
 MAX_TABLE_CELLS = 400
+# True also lists, in each cell, the boxes that contain it (e.g. '✓ 0,2').
+SHOW_BOX_IDS = True
 
 
 def box_bounds(tree):
@@ -132,6 +134,8 @@ class StatusTable:
             if objective > self.meta['theta'] + TOL:
                 return '×'
             mark = '⋆' if objective <= self.meta['best_exported_objective'] + TOL else '✓'
+            if not SHOW_BOX_IDS:
+                return mark
             inside = [str(i) for i, box in enumerate(boxes) if all(a <= k <= b for k, (a, b) in zip(point, box))]
             return f"{mark} {','.join(inside)}".rstrip()
 
