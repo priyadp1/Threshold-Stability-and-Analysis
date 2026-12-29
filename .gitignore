@@ -17,3 +17,4 @@ __pycache__/
 .nfs*
 build/
 *.egg-info/
+memory_savings.csv
